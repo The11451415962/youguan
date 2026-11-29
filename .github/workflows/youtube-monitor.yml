@@ -1,14 +1,19 @@
 name: YouTube Monitor
 
 # 频道监控：检查监控列表里的频道新视频，发现就发 QQ 邮件。
-# 由 cron-job.org 每 5 分钟通过 API 触发 workflow_dispatch。
-# 不用 GitHub 原生 schedule（延迟 5~30 分钟且会丢）。
+#
+# 触发策略（2026-11 修订）
+# -----------------------
+# 主力：外部触发器每 5 分钟调 workflow_dispatch。
+# 兜底：GitHub 原生 schedule，每 30 分钟。
+#
+# 为什么把兜底从 */10 放宽到 */30：
+#   实测这个仓库（单 workflow 已跑 2.6 万次）的 */10 被 GitHub 节流到
+#   平均 7.4 小时一跳、最慢 9.4 小时，等于没兜住；放宽间隔更容易被兑现。
+#   真正的 5 分钟节奏必须由外部触发器保证。
 on:
-  # 兜底定时器：外部触发器（cron-job.org）一旦停摆，这里还能继续跑。
-  # GitHub 原生 schedule 有 5~30 分钟延迟且可能丢，所以只当保险，不当主力。
-  # 2026-10 曾因外部触发器静默停止，监控整整 16 天没跑，就是为了防这个。
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
     inputs:
       init:
@@ -31,6 +36,7 @@ permissions:
 jobs:
   run-monitor:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: 检出代码
@@ -47,13 +53,11 @@ jobs:
         run: |
           git config user.name  "monitor-bot"
           git config user.email "monitor-bot@users.noreply.github.com"
-          for f in history.json radar_state.json; do
-            if git show HEAD:"$f" > "$f" 2>/dev/null; then
-              echo "  ✓ 从仓库恢复 $f ($(wc -c < "$f") bytes)"
-            else
-              echo "  - 仓库里没有 $f（首次运行会自动生成）"
-            fi
-          done
+          if git show HEAD:"history.json" > history.json 2>/dev/null; then
+            echo "  ✓ 从仓库恢复 history.json ($(wc -c < history.json) bytes)"
+          else
+            echo "  - 仓库里没有 history.json（首次运行会自动生成）"
+          fi
 
       - name: 安装依赖
         run: |
@@ -77,8 +81,6 @@ jobs:
           # CI 直连 YouTube API（不走本地代理）
           CLASH_PROXY_HOST: ''
           CLASH_PROXY_PORT: ''
-          # 初始化模式（手动触发时可选）：只记录已存在的视频，不发邮件
-          # 首次启用监控时必须先跑一次，否则会把所有存量视频当成新视频狂发邮件
           # 用 github.event.inputs 而不是 inputs：定时触发时 inputs 不存在
           INIT_MODE: ${{ github.event.inputs.init == 'true' && '1' || '0' }}
           TEST_MODE: ${{ github.event.inputs.test == 'true' && '1' || '0' }}
@@ -98,7 +100,6 @@ jobs:
         if: always()
         run: |
           [ -f history.json ] && git add -f history.json 2>/dev/null || true
-          [ -f radar_state.json ] && git add -f radar_state.json 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "状态无变化，跳过提交"
           else
