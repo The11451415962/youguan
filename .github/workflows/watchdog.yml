@@ -4,16 +4,20 @@ name: Monitor Watchdog
 # 超过 MAX_SILENCE_HOURS 小时没有成功运行 → 发邮件告警 + 让任务变红。
 #
 # 为什么需要它：2026-10-15 cron-job.org 静默停摆，监控 16 天没跑，
-# 期间没有任何告警，谁都没发现。有了它，这种情况 2 小时内就会暴露。
+# 期间没有任何告警，谁都没发现。
+#
+# 2026-11 修订：
+#   · 阈值 2h → 4h（GitHub 原生 cron 实测会被节流到 5~9 小时一次，2h 会天天误报）
+#   · 告警去重 24h（同一告警只发一封；变红不受影响，红色仍每小时可见）
 on:
   schedule:
     - cron: '17 * * * *'      # 每小时 17 分（错开监控自己的点）
   workflow_dispatch:
     inputs:
       max_silence_hours:
-        description: '容忍静默小时数（默认 2；填 0 可强制触发一次告警自测）'
+        description: '容忍静默小时数（默认 4；填 0 可强制触发一次告警自测）'
         type: number
-        default: 2
+        default: 4
 
 # 只读：需要 actions:read 才能列运行记录，contents:read 为了检出 config.json
 permissions:
@@ -27,6 +31,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
 
     steps:
       - name: 检出代码
@@ -44,5 +49,6 @@ jobs:
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           SMTP_SENDER: ${{ secrets.SMTP_SENDER }}
           NOTIFICATION_RECIPIENT: ${{ secrets.NOTIFICATION_RECIPIENT }}
-          MAX_SILENCE_HOURS: ${{ github.event.inputs.max_silence_hours || '2' }}
+          MAX_SILENCE_HOURS: ${{ github.event.inputs.max_silence_hours || '4' }}
+          ALERT_DEDUPE_HOURS: '24'
         run: python watchdog.py
